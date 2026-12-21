@@ -163,6 +163,11 @@ body.dark .line-menu {
 .story-title-button:hover{text-decoration:underline;}
 .back-to-feed{align-self:flex-start;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:8px 0;}
 .nav-empty{font-size:13px;color:#888;padding:4px 12px;}
+.room-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:4px 2px 12px;flex-wrap:wrap;}
+.room-header h1{font-family:Ria,sans-serif;font-size:23px;margin:0;overflow-wrap:anywhere;min-width:0;}
+.room-tools{display:flex;gap:4px;}
+.room-tools button{font:inherit;font-size:12px;border:0;background:var(--card);color:var(--text);padding:8px 11px;border-radius:8px;cursor:pointer;}
+.room-empty{color:#888;text-align:center;margin:36px 0;line-height:1.6;}
 .menuUser{display:flex;justify-content:space-between; margin-bottom: 8px;}
 
 .story-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:4px 2px 10px}
@@ -199,7 +204,7 @@ body.dark .line-menu {
 <div id="sideMenu" aria-label="이야기 메뉴">
   <div class="menu-top"><strong>KST Nextory</strong><button class="menu-close" onclick="closeMenu()" aria-label="메뉴 닫기">×</button></div>
   <button class="nav-button primary" onclick="startStory()">＋ 새로운 이야기</button>
-  <button class="nav-button" id="homeNav" onclick="goHome()">전체 글</button>
+  <button class="nav-button" id="homeNav" onclick="goHome()">기본 이야기</button>
   <div class="story-nav-section">
     <h3>이야기 목록</h3>
     <div id="storyNav"></div>
@@ -287,6 +292,8 @@ function ensureUser(data,u){
 }
 function setStatus(message){connectionStatus.textContent=message;}
 function errorMessage(e){
+  if(e?.code==="room-missing") return "이 이야기가 더 이상 존재하지 않습니다.";
+  if(e?.code==="room-not-empty") return "N행시가 남아 있는 이야기는 삭제할 수 없습니다.";
   if(e?.code==="permission-denied") return "저장소 접근 권한이 없습니다. Firebase 보안 규칙을 확인해 주세요.";
   return "서버에 연결하거나 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.";
 }
@@ -408,48 +415,52 @@ function newId(){return globalThis.crypto?.randomUUID?.()||(Date.now()+"-"+Math.
 function startPoem(){
   if(!currentUser){changeUser(true);return;}
   if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
-  poemTitle();
+  if(selectedStoryId&&!state.themes.some(t=>t.type==="story"&&t.id===selectedStoryId)){
+    alert("이야기를 불러오는 중이거나 삭제된 이야기입니다.");return;
+  }
+  poemTitle(selectedStoryId);
 }
 function storyEditor(existing){
   const actor=currentUser;
   openModal({
-    title:existing?"이야기 수정":"새로운 이야기 쓰기",
-    confirmText:"저장",
-    build:()=>{
-      makeField("제목","storyTitle",existing?.title||"",false,100);
-      makeField("이야기","storyBody",existing?.body||"",true,20000);
-    },
+    title:existing?"이야기 이름 변경":"새로운 이야기",
+    confirmText:existing?"저장":"만들기",
+    build:()=>makeField("이야기 이름","storyTitle",existing?.title||"",false,100),
     onSubmit:async()=>{
-      const title=requireText(field("storyTitle"),"제목을 입력해 주세요.");
-      const body=requireText(field("storyBody"),"이야기를 입력해 주세요.");
+      const title=requireText(field("storyTitle"),"이야기 이름을 입력해 주세요.");
       const id=existing?.id||newId();
       await mutate(data=>{
         if(existing){
-          const t=data.themes.find(t=>t.id===id&&t.owner===actor);
-          if(!t) return false;
-          t.title=title;t.body=body;
-        }else data.themes.push({id,title,body,type:"story",owner:actor,likes:[],lines:[]});
+          const t=data.themes.find(t=>t.type==="story"&&t.id===id&&t.owner===actor);
+          if(!t)throw Object.assign(new Error("Room missing"),{code:"room-missing"});
+          t.title=title;
+        }else data.themes.push({id,title,type:"story",owner:actor,likes:[],lines:[]});
         return true;
       },actor);
-      if(!existing)openStory(id);
+      openStory(id);
     }
   });
 }
-function poemTitle(){
+function poemTitle(roomId=null){
   openModal({title:"N행시 주제 추가",confirmText:"다음",build:()=>makeField("주제","poemTitle","",false,30),onSubmit:()=>{
     const title=requireText(field("poemTitle"),"주제를 입력해 주세요.");
-    poemEditor(title);
+    poemEditor(title,roomId);
   }});
 }
-function poemEditor(title){
+function poemEditor(title,roomId=null){
   const actor=currentUser, letters=Array.from(title);
   openModal({title:title+" · N행시",confirmText:"저장",build:()=>{
     letters.forEach((letter,i)=>makeField(letter,"poem-"+i,"",false,2000));
   },onSubmit:async()=>{
     const lines=letters.map((letter,i)=>({id:newId(),letter,text:requireText(field("poem-"+i),"모든 행을 입력해 주세요.")}));
     const id=newId();
-    await mutate(data=>{data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem"});return true;},actor);
-    goHome();
+    await mutate(data=>{
+      if(roomId&&!data.themes.some(t=>t.type==="story"&&t.id===roomId))
+        throw Object.assign(new Error("Room missing"),{code:"room-missing"});
+      data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem",...(roomId?{storyId:roomId}:{})});
+      return true;
+    },actor);
+    if(roomId)openStory(roomId);else goHome();
   }});
 }
 fab.onclick=startPoem;
@@ -487,12 +498,15 @@ function deleteLine(tid,lid){
   });
 }
 function deleteStory(tid){
-  if(!confirm("이 이야기를 정말 삭제하시겠습니까?"))return;
   const actor=currentUser;
-  mutate(data=>{data.themes=data.themes.filter(x=>!(x.id===tid&&x.owner===actor));return true;},actor)
-    .then(()=>{if(selectedStoryId===tid)goHome();}).catch(e=>alert(e.message));
+  if(state.themes.some(x=>x.type!=="story"&&x.storyId===tid)){alert("N행시가 남아 있는 이야기는 삭제할 수 없습니다.");return;}
+  if(!confirm("이 이야기를 정말 삭제하시겠습니까?"))return;
+  mutate(data=>{
+    if(data.themes.some(x=>x.type!=="story"&&x.storyId===tid))throw Object.assign(new Error("Room not empty"),{code:"room-not-empty"});
+    data.themes=data.themes.filter(x=>!(x.type==="story"&&x.id===tid&&x.owner===actor));return true;
+  },actor).then(()=>{if(selectedStoryId===tid)goHome();}).catch(e=>alert(e.message));
 }
-function filterByUser(u){selectedStoryId=null;selectedUser=selectedUser===u?null:u;render();}
+function filterByUser(u){selectedUser=selectedUser===u?null:u;render();}
 function element(tag,cls,content){
   const e=document.createElement(tag);if(cls)e.className=cls;if(content!==undefined)e.textContent=content;return e;
 }
@@ -514,44 +528,49 @@ function renderStoryNav(){
 function render(){
   story.replaceChildren();
   renderStoryNav();
-  const list=selectedStoryId?state.themes.filter(t=>t.id===selectedStoryId&&t.type==="story"):selectedUser?state.themes.filter(t=>t.owner===selectedUser):state.themes;
-  if(selectedStoryId)story.append(btn("← 전체 글",goHome,"back-to-feed"));
-  if(isLoaded&&!list.length)story.append(element("p","",selectedStoryId?"이야기를 불러올 수 없어요.":"아직 작성된 글이 없어요."));
+  const rooms=state.themes.filter(t=>t.type==="story");
+  const room=rooms.find(t=>t.id===selectedStoryId);
+  const roomIds=new Set(rooms.map(t=>t.id));
+  if(selectedStoryId&&!room){
+    story.append(element("p","room-empty",isLoaded?"이야기를 불러오고 있거나 삭제된 이야기입니다.":"불러오는 중…"),btn("기본 이야기로 이동",goHome,"back-to-feed"));
+    return;
+  }
+  const header=element("div","room-header");
+  header.append(element("h1","",room?room.title||"제목 없는 이야기":"기본 이야기"));
+  const tools=element("div","room-tools");
+  if(selectedUser)tools.append(btn(selectedUser+" ×",()=>filterByUser(selectedUser)));
+  if(room&&currentUser===room.owner)tools.append(btn("이름 변경",()=>storyEditor(room)),btn("삭제",()=>deleteStory(room.id)));
+  header.append(tools);story.append(header);
+  // Older standalone story text remains available without changing its stored data.
+  if(room?.body)story.append(element("div","card story-body",room.body));
+  const poems=state.themes.filter(t=>t.type!=="story"&&(room?t.storyId===room.id:!roomIds.has(t.storyId)));
+  const list=selectedUser?poems.filter(t=>t.owner===selectedUser):poems;
+  if(isLoaded&&!list.length)story.append(element("p","room-empty",selectedUser?"이 사용자가 작성한 N행시가 없어요.":"아직 N행시가 없어요. 오른쪽 ＋로 추가해 보세요."));
   list.forEach(t=>{
     const card=element("div","card"), head=element("div","card-head");
     const owner=btn(t.owner||"",()=>filterByUser(t.owner),"card-owner");
     owner.style.color=colorFor(t.owner);
-    const title=t.type==="story"&&!selectedStoryId?btn(t.title||"제목 없는 이야기",()=>openStory(t.id),"story-title-button"):element("b","",t.title||"");
-    head.append(title,owner);card.append(head);
-    if(t.type==="story"){
-      card.append(element("div","story-body",t.body||""));
-    }else{
-      (t.lines||[]).forEach(l=>{
-        const line=element("div","line"), body=element("span");
-        body.append(element("b","",l.letter||""),document.createTextNode(": "+(l.text||"")));
-        line.append(body);
-        if(currentUser&&currentUser===t.owner){
-          const wrap=element("div"), menu=element("div","line-menu");
-          const more=btn("⋮",e=>{
-            e.stopPropagation();const was=menu.classList.contains("show");
-            document.querySelectorAll(".line-menu").forEach(m=>m.classList.remove("show"));
-            if(!was)menu.classList.add("show");
-          },"more-btn");
-          menu.append(btn("수정",()=>editLine(t.id,l.id)),btn("삭제",()=>deleteLine(t.id,l.id),"btn-del"));
-          wrap.append(more,menu);line.append(wrap);
-        }
-        card.append(line);
-      });
-    }
+    head.append(element("b","",t.title||""),owner);card.append(head);
+    (t.lines||[]).forEach(l=>{
+      const line=element("div","line"), body=element("span");
+      body.append(element("b","",l.letter||""),document.createTextNode(": "+(l.text||"")));
+      line.append(body);
+      if(currentUser&&currentUser===t.owner){
+        const wrap=element("div"), menu=element("div","line-menu");
+        const more=btn("⋮",e=>{
+          e.stopPropagation();const was=menu.classList.contains("show");
+          document.querySelectorAll(".line-menu").forEach(m=>m.classList.remove("show"));
+          if(!was)menu.classList.add("show");
+        },"more-btn");
+        menu.append(btn("수정",()=>editLine(t.id,l.id)),btn("삭제",()=>deleteLine(t.id,l.id),"btn-del"));
+        wrap.append(more,menu);line.append(wrap);
+      }
+      card.append(line);
+    });
     const likes=Array.isArray(t.likes)?t.likes:[];
     const actions=element("div","card-actions");
     const like=btn((likes.includes(currentUser)?"❤️":"🤍")+" "+likes.length,()=>toggleLike(t.id),"like");
     like.setAttribute("aria-label","좋아요 "+likes.length);actions.append(like);
-    if(t.type==="story"&&currentUser&&currentUser===t.owner){
-      const group=element("div");
-      group.append(btn("수정",()=>storyEditor(t)),btn("삭제",()=>deleteStory(t.id)));
-      actions.append(group);
-    }
     card.append(actions);story.append(card);
   });
 }
