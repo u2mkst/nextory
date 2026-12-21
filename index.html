@@ -156,7 +156,12 @@ body.dark .line-menu {
 .story-nav-section{min-height:0;flex:1;display:flex;flex-direction:column;gap:8px;overflow:hidden;}
 .story-nav-section h3,.menu-account h3{font-size:13px;margin:0;color:#888;}
 #storyNav{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:4px;}
-#storyNav .nav-button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex-shrink:0;}
+#storyNav .nav-button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;min-width:0;}
+.story-nav-row{display:flex;align-items:center;gap:3px;border-radius:9px;flex-shrink:0;}
+.story-nav-row.active{background:rgba(79,124,255,.13);}
+.story-nav-row.active .nav-button.active{background:transparent;}
+.story-rename{background:transparent;color:var(--text);opacity:.65;border:0;border-radius:7px;padding:9px 8px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;}
+.story-rename:hover{opacity:1;background:rgba(79,124,255,.13);}
 .menu-account{border-top:1px solid rgba(128,128,128,.22);padding-top:12px;max-height:42%;overflow:auto;display:flex;flex-direction:column;gap:8px;}
 #menuUsers{max-height:112px;overflow:auto;}
 .story-title-button{background:none;border:0;padding:0;font:inherit;font-size:18px;font-weight:bold;color:var(--text);text-align:left;cursor:pointer;overflow-wrap:anywhere;min-width:0;}
@@ -216,7 +221,6 @@ body.dark .poem-extra h4{color:#aaa;}
 <div id="sideMenu" aria-label="이야기 메뉴">
   <div class="menu-top"><strong>KST Nextory</strong><button class="menu-close" onclick="closeMenu()" aria-label="메뉴 닫기">×</button></div>
   <button class="nav-button primary" onclick="startStory()">＋ 새로운 이야기</button>
-  <button class="nav-button" id="homeNav" onclick="goHome()">기본 이야기</button>
   <div class="story-nav-section">
     <h3>이야기 목록</h3>
     <div id="storyNav"></div>
@@ -253,7 +257,6 @@ const sideMenu = document.getElementById("sideMenu");
 const overlay = document.getElementById("overlay");
 const menuUsers = document.getElementById("menuUsers");
 const storyNav = document.getElementById("storyNav");
-const homeNav = document.getElementById("homeNav");
 const menuToggle = document.getElementById("menuToggle");
 const modal = document.getElementById("modal");
 const modalTitle = document.getElementById("modalTitle");
@@ -320,7 +323,7 @@ async function mutate(change, actor=currentUser){
       const changed=change(data);
       if(!snap.exists || registered || changed){
         // Preserve legacy fields and documents; do not share the local active account.
-        tx.set(docRef,{themes:data.themes,users:data.users,colors:data.colors},{merge:true});
+        tx.set(docRef,{themes:data.themes,users:data.users,colors:data.colors,...(typeof data.defaultStoryTitle==="string"?{defaultStoryTitle:data.defaultStoryTitle}:{})},{merge:true});
       }
     });
   }catch(e){
@@ -433,6 +436,7 @@ function startPoem(){
   poemTitle(selectedStoryId);
 }
 function storyEditor(existing){
+  closeMenu();
   const actor=currentUser;
   openModal({
     title:existing?"이야기 이름 변경":"새로운 이야기",
@@ -568,18 +572,42 @@ function element(tag,cls,content){
   const e=document.createElement(tag);if(cls)e.className=cls;if(content!==undefined)e.textContent=content;return e;
 }
 function btn(label,action,cls){const b=element("button",cls,label);b.type="button";b.onclick=action;return b;}
+function defaultStoryName(){
+  return typeof state.defaultStoryTitle==="string"&&state.defaultStoryTitle.trim()?state.defaultStoryTitle:"기본 이야기";
+}
+function renameDefaultStory(){
+  closeMenu();
+  if(!currentUser){changeUser(true);return;}
+  if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
+  const actor=currentUser;
+  openModal({
+    title:"이야기 이름 변경",confirmText:"저장",
+    build:()=>makeField("이야기 이름","storyTitle",defaultStoryName(),false,100),
+    onSubmit:async()=>{
+      const title=requireText(field("storyTitle"),"이야기 이름을 입력해 주세요.");
+      await mutate(data=>{data.defaultStoryTitle=title;return true;},actor);
+      goHome();
+    }
+  });
+}
 function renderStoryNav(){
   storyNav.replaceChildren();
-  const all=state.themes.filter(t=>t.type==="story").slice().reverse();
-  homeNav.classList.toggle("active",!selectedStoryId&&!selectedUser);
-  homeNav.setAttribute("aria-current",!selectedStoryId&&!selectedUser?"page":"false");
-  if(!all.length)storyNav.append(element("p","nav-empty",isLoaded?"아직 이야기가 없어요.":"불러오는 중…"));
-  all.forEach(t=>{
-    const item=btn(t.title||"제목 없는 이야기",()=>openStory(t.id),"nav-button");
-    item.title=t.title||"제목 없는 이야기";
-    item.classList.toggle("active",selectedStoryId===t.id);
-    item.setAttribute("aria-current",selectedStoryId===t.id?"page":"false");
-    storyNav.append(item);
+  function addRoomRow(name,id,open,rename){
+    const active=id===selectedStoryId;
+    const row=element("div","story-nav-row");
+    row.classList.toggle("active",active);
+    const item=btn(name,open,"nav-button");
+    item.title=name;item.setAttribute("aria-current",active?"page":"false");
+    row.append(item);
+    if(rename){
+      const edit=btn("이름 변경",rename,"story-rename");
+      edit.setAttribute("aria-label",name+" 이름 변경");row.append(edit);
+    }
+    storyNav.append(row);
+  }
+  addRoomRow(defaultStoryName(),null,goHome,currentUser&&isLoaded?renameDefaultStory:null);
+  state.themes.filter(t=>t.type==="story").slice().reverse().forEach(t=>{
+    addRoomRow(t.title||"제목 없는 이야기",t.id,()=>openStory(t.id),currentUser&&currentUser===t.owner?()=>storyEditor(t):null);
   });
 }
 function poemExtra(label,content,cls){
@@ -594,14 +622,15 @@ function render(){
   const room=rooms.find(t=>t.id===selectedStoryId);
   const roomIds=new Set(rooms.map(t=>t.id));
   if(selectedStoryId&&!room){
-    story.append(element("p","room-empty",isLoaded?"이야기를 불러오고 있거나 삭제된 이야기입니다.":"불러오는 중…"),btn("기본 이야기로 이동",goHome,"back-to-feed"));
+    story.append(element("p","room-empty",isLoaded?"이야기를 불러오고 있거나 삭제된 이야기입니다.":"불러오는 중…"),btn(defaultStoryName()+"로 이동",goHome,"back-to-feed"));
     return;
   }
   const header=element("div","room-header");
-  header.append(element("h1","",room?room.title||"제목 없는 이야기":"기본 이야기"));
+  header.append(element("h1","",room?room.title||"제목 없는 이야기":defaultStoryName()));
   const tools=element("div","room-tools");
   if(selectedUser)tools.append(btn(selectedUser+" ×",()=>filterByUser(selectedUser)));
   if(room&&currentUser===room.owner)tools.append(btn("이름 변경",()=>storyEditor(room)),btn("삭제",()=>deleteStory(room.id)));
+  if(!room&&currentUser&&isLoaded)tools.append(btn("이름 변경",renameDefaultStory));
   header.append(tools);story.append(header);
   // Older standalone story text remains available without changing its stored data.
   if(room?.body)story.append(element("div","card story-body",room.body));
