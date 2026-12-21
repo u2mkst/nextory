@@ -206,6 +206,25 @@ body.dark .poem-extra h4{color:#aaa;}
 .modal-choice{display:block;width:100%;padding:14px!important;margin:8px 0;background:var(--bg);color:var(--text);text-align:left}
 #modalError{font-size:13px;color:#e45d5d;margin:4px 0 14px;overflow-wrap:anywhere}
 #story{padding-bottom:100px}
+[hidden]{display:none!important;}
+#landing{max-width:640px;margin:0 auto;padding:28px 20px 60px;box-sizing:border-box;}
+.landing-title{font-family:Ria,sans-serif;font-size:25px;margin:4px 0 18px;line-height:1.35;}
+.landing-modes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:28px;}
+.landing-mode{border:1px solid rgba(130,130,130,.25);border-radius:13px;padding:15px 12px;background:var(--card);color:var(--text);font:inherit;text-align:left;cursor:pointer;min-width:0;}
+.landing-mode.active{border-color:#4F7CFF;background:rgba(79,124,255,.10);box-shadow:inset 0 0 0 1px #4F7CFF;}
+.landing-mode strong{display:block;font-size:15px;margin-bottom:5px;}
+.landing-mode small{display:block;color:#888;line-height:1.5;font-size:12px;}
+.landing-section-title{font-size:15px;margin:0 0 12px;}
+.landing-list{display:flex;flex-direction:column;gap:10px;}
+.landing-story{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:12px;width:100%;border:0;border-radius:13px;padding:18px 16px;background:var(--card);color:var(--text);font:inherit;cursor:pointer;}
+.landing-story:hover{background:rgba(79,124,255,.10);}
+.landing-story-title{font-weight:bold;overflow-wrap:anywhere;min-width:0;}
+.landing-story-count{white-space:nowrap;font-size:12px;color:#888;}
+.landing-actions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;}
+.landing-actions .nav-button{width:auto;flex:1;min-width:120px;text-align:center;background:var(--card);}
+.landing-actions .nav-button.primary{background:#4F7CFF;}
+.mode-switch{border:1px solid rgba(130,130,130,.25);border-radius:8px;padding:7px 10px;font:inherit;font-size:12px;color:var(--text);background:var(--card);cursor:pointer;}
+.reading-like{font-size:14px;padding:6px 0;color:var(--text);}
 </style>
 </head>
 
@@ -214,15 +233,17 @@ body.dark .poem-extra h4{color:#aaa;}
 <div class="header">
   <div class="left">
     <button id="menuToggle" class="menuBtn" onclick="toggleMenu()" aria-label="메뉴 열기" aria-controls="sideMenu" aria-expanded="false">☰</button>
-    <div class="title" onclick="goHome()">KST Nextory</div>
+    <div class="title" onclick="showLanding()">KST Nextory</div>
   </div>
+  <button class="mode-switch" id="modeSwitch" onclick="setMode(appMode==='read'?'write':'read')" hidden>작성 모드로</button>
 </div>
 
 <div id="overlay" onclick="closeMenu()"></div>
 
 <div id="sideMenu" aria-label="이야기 메뉴">
   <div class="menu-top"><strong>KST Nextory</strong><button class="menu-close" onclick="closeMenu()" aria-label="메뉴 닫기">×</button></div>
-  <button class="nav-button primary" onclick="startStory()">＋ 새로운 이야기</button>
+  <button class="nav-button" onclick="showLanding()">⌂ 처음 화면</button>
+  <button class="nav-button primary" id="newStoryNav" onclick="startStory()">＋ 새로운 이야기</button>
   <button class="nav-button" onclick="openShareCodeDialog()">코드로 이야기 열기</button>
   <div class="story-nav-section">
     <h3>이야기 목록</h3>
@@ -232,13 +253,15 @@ body.dark .poem-extra h4{color:#aaa;}
     <h3>사용자</h3>
     <div id="menuUsers"></div>
     <button class="nav-button" onclick="toggleDark()">🌙 다크모드</button>
-    <button class="nav-button" onclick="changeUser()">👤 계정 변경</button>
+    <button class="nav-button" id="accountSwitch" onclick="changeUser()">👤 계정 변경</button>
+    <button class="nav-button" id="menuModeSwitch" onclick="setMode(appMode==='read'?'write':'read')">작성 모드로 전환</button>
   </div>
 </div>
 
 <div id="connectionStatus" role="status"></div>
-<div id="story"></div>
-<button id="fab" aria-label="새 N행시 추가">＋</button>
+<div id="landing"></div>
+<div id="story" hidden></div>
+<button id="fab" aria-label="새 N행시 추가" hidden>＋</button>
 <button id="scrollBtn">⬇</button>
 
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -265,6 +288,11 @@ const modal = document.getElementById("modal");
 const modalTitle = document.getElementById("modalTitle");
 const modalContent = document.getElementById("modalContent");
 const story = document.getElementById("story");
+const landing = document.getElementById("landing");
+const modeSwitch = document.getElementById("modeSwitch");
+const menuModeSwitch = document.getElementById("menuModeSwitch");
+const newStoryNav = document.getElementById("newStoryNav");
+const accountSwitch = document.getElementById("accountSwitch");
 
 const firebaseConfig = {
   apiKey: "AIzaSyCX3ucF2Q-ZKLL4degzN4wEOx_T_Djc2UI",
@@ -286,6 +314,7 @@ const connectionStatus=document.getElementById("connectionStatus");
 
 let state={themes:[],users:[],colors:{}};
 let currentUser="";
+let appMode="read",pageView="landing";
 let selectedUser=null, selectedStoryId=null, isLoaded=false, modalConfig={};
 let pendingShareCode="",lastSnapshotFromCache=false;
 try{pendingShareCode=normalizeShareCode(new URL(window.location.href).searchParams.get("story")||"");}catch(e){}
@@ -318,6 +347,7 @@ function errorMessage(e){
   return "서버에 연결하거나 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.";
 }
 async function mutate(change, actor=currentUser){
+  if(appMode!=="write")throw new Error("작성 모드에서만 변경할 수 있습니다.");
   if(!actor) throw new Error("사용자 이름을 먼저 입력해 주세요.");
   if(!isLoaded) throw new Error("데이터가 아직 연결되지 않았습니다. 잠시 후 다시 시도해 주세요.");
   try{
@@ -337,7 +367,7 @@ async function mutate(change, actor=currentUser){
   }
 }
 function registerCurrentUser(){
-  if(!currentUser || !isLoaded) return;
+  if(appMode!=="write" || !currentUser || !isLoaded) return;
   if(state.users.includes(currentUser)&&Object.prototype.hasOwnProperty.call(state.colors,currentUser)) return;
   mutate(()=>false).catch(e=>setStatus(e.message));
 }
@@ -358,15 +388,22 @@ docRef.onSnapshot(doc=>{
   setStatus(errorMessage(e));
 });
 
-function goHome(){selectedUser=null;selectedStoryId=null;render();closeMenu();window.scrollTo(0,0);}
+function showLanding(){pageView="landing";selectedUser=null;selectedStoryId=null;render();closeMenu();window.scrollTo(0,0);}
+function goHome(){pageView="story";selectedUser=null;selectedStoryId=null;render();closeMenu();window.scrollTo(0,0);}
+function setMode(mode){
+  closeMenu();
+  if(mode==="write"&&!currentUser){changeUser(true,()=>setMode("write"));return;}
+  appMode=mode==="write"?"write":"read";selectedUser=null;render();renderMenuUsers();registerCurrentUser();
+}
 function toggleMenu(){
   const open=sideMenu.classList.toggle("open");
   overlay.classList.toggle("open",open);
   menuToggle.setAttribute("aria-expanded",String(open));
 }
 function closeMenu(){sideMenu.classList.remove("open");overlay.classList.remove("open");menuToggle.setAttribute("aria-expanded","false");}
-function openStory(id){selectedUser=null;selectedStoryId=id;render();closeMenu();window.scrollTo(0,0);}
+function openStory(id){pageView="story";selectedUser=null;selectedStoryId=id;render();closeMenu();window.scrollTo(0,0);}
 function startStory(){
+  if(appMode!=="write")return;
   closeMenu();
   if(!currentUser){changeUser(true);return;}
   if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
@@ -419,23 +456,24 @@ function closeModal(){
 }
 function field(id){return document.getElementById(id).value.trim();}
 function requireText(value,message){if(!value) throw new Error(message);return value;}
-function changeUser(first=false){
+function changeUser(first=false,afterChange=null){
   closeMenu();
   openModal({
     title:first?"사용자 이름을 입력하세요":"계정 변경",
-    required:first,
-    confirmText:"시작하기",
+    required:false,
+    confirmText:first?"시작하기":"변경",
     build:()=>{makeField("이름 또는 닉네임","userName",currentUser,false,24);},
     onSubmit:()=>{
       const name=requireText(field("userName"),"이름을 입력해 주세요.");
       if(name.length>24||/[\u0000-\u001f\u007f]/.test(name)||["__proto__","constructor","prototype"].includes(name)) throw new Error("사용할 수 없는 이름입니다.");
       try{localStorage.setItem(USER_KEY,name);}catch(e){console.warn("Local storage unavailable",e);}
-      currentUser=name;selectedUser=null;selectedStoryId=null;render();renderMenuUsers();registerCurrentUser();applyPendingShareCode();
+      currentUser=name;selectedUser=null;render();renderMenuUsers();registerCurrentUser();applyPendingShareCode();afterChange?.();
     }
   });
 }
 function newId(){return globalThis.crypto?.randomUUID?.()||(Date.now()+"-"+Math.random().toString(36).slice(2));}
 function startPoem(){
+  if(appMode!=="write"||pageView!=="story")return;
   if(!currentUser){changeUser(true);return;}
   if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
   if(selectedStoryId&&!state.themes.some(t=>t.type==="story"&&t.id===selectedStoryId)){
@@ -604,14 +642,13 @@ function jumpToSharedRoom(room){
   if(room.id===null)goHome();else openStory(room.id);
 }
 function applyPendingShareCode(){
-  if(!pendingShareCode||!currentUser||!isLoaded)return;
+  if(!pendingShareCode||!isLoaded)return;
   const room=resolveShareCode(pendingShareCode);
   if(room){pendingShareCode="";jumpToSharedRoom(room);}
   else if(!lastSnapshotFromCache){pendingShareCode="";setStatus("공유 코드에 해당하는 이야기를 찾을 수 없습니다.");}
 }
 function openShareCodeDialog(){
   closeMenu();
-  if(!currentUser){changeUser(true);return;}
   openModal({
     title:"코드로 이야기 열기",confirmText:"열기",
     build:()=>{
@@ -650,12 +687,13 @@ function showShareFallback(name,code,canRetry){
 }
 async function shareStory(roomId=selectedStoryId){
   closeMenu();
-  if(!currentUser){changeUser(true);return;}
   if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
   const room=roomId?state.themes.find(t=>t.type==="story"&&t.id===roomId):null;
   if(roomId&&!room){alert("이야기를 찾을 수 없어요.");return;}
   const name=room?room.title:defaultStoryName(),actor=currentUser;
   let code=room?room.shareCode:state.defaultStoryShareCode;
+  if(!code&&appMode!=="write"){alert("공유 링크는 작성 모드에서 먼저 만들어야 해요.");return;}
+  if(!code&&!currentUser){changeUser(true);return;}
   let version=null;
   try{
     if(!code){
@@ -717,7 +755,7 @@ function renameDefaultStory(){
 function renderStoryNav(){
   storyNav.replaceChildren();
   function addRoomRow(name,id,open,rename){
-    const active=id===selectedStoryId;
+    const active=pageView==="story"&&id===selectedStoryId;
     const row=element("div","story-nav-row");
     row.classList.toggle("active",active);
     const item=btn(name,open,"nav-button");
@@ -729,9 +767,9 @@ function renderStoryNav(){
     }
     storyNav.append(row);
   }
-  addRoomRow(defaultStoryName(),null,goHome,currentUser&&isLoaded?renameDefaultStory:null);
+  addRoomRow(defaultStoryName(),null,goHome,appMode==="write"&&currentUser&&isLoaded?renameDefaultStory:null);
   state.themes.filter(t=>t.type==="story").slice().reverse().forEach(t=>{
-    addRoomRow(t.title||"제목 없는 이야기",t.id,()=>openStory(t.id),currentUser&&currentUser===t.owner?()=>storyEditor(t):null);
+    addRoomRow(t.title||"제목 없는 이야기",t.id,()=>openStory(t.id),appMode==="write"&&currentUser&&currentUser===t.owner?()=>storyEditor(t):null);
   });
 }
 function poemExtra(label,content,cls){
@@ -739,9 +777,43 @@ function poemExtra(label,content,cls){
   section.append(element("h4","",label),element("div","poem-extra-text",content));
   return section;
 }
+function renderLanding(){
+  landing.replaceChildren();
+  landing.append(element("h1","landing-title","어떤 이야기로 들어갈까요?"));
+  const modes=element("div","landing-modes");
+  for(const [mode,title,description] of [["read","읽기 모드","이름 입력 없이 이야기 읽기"],["write","작성 모드","N행시 작성 및 수정"]]){
+    const control=btn("",()=>setMode(mode),"landing-mode");
+    control.append(element("strong","",title),element("small","",description));
+    control.classList.toggle("active",appMode===mode);
+    control.setAttribute("aria-pressed",String(appMode===mode));modes.append(control);
+  }
+  landing.append(modes,element("h2","landing-section-title","이야기 목록"));
+  if(!isLoaded){landing.append(element("p","room-empty","이야기를 불러오는 중…"));return;}
+  const list=element("div","landing-list");
+  const rooms=state.themes.filter(t=>t.type==="story");
+  const ids=new Set(rooms.map(t=>t.id));
+  function addRoom(name,id,count){
+    const item=btn("",()=>id===null?goHome():openStory(id),"landing-story");
+    item.append(element("span","landing-story-title",name),element("span","landing-story-count",count+"편  ›"));
+    list.append(item);
+  }
+  addRoom(defaultStoryName(),null,state.themes.filter(t=>t.type!=="story"&&!ids.has(t.storyId)).length);
+  rooms.slice().reverse().forEach(r=>addRoom(r.title||"제목 없는 이야기",r.id,state.themes.filter(t=>t.type!=="story"&&t.storyId===r.id).length));
+  landing.append(list);
+  const actions=element("div","landing-actions");
+  actions.append(btn("코드로 이야기 열기",openShareCodeDialog,"nav-button"));
+  if(appMode==="write")actions.append(btn("＋ 새로운 이야기",startStory,"nav-button primary"));
+  landing.append(actions);
+}
 function render(){
   story.replaceChildren();
+  const writing=appMode==="write",inside=pageView==="story";
+  landing.hidden=inside;story.hidden=!inside;fab.hidden=!inside||!writing;scrollBtn.hidden=!inside;
+  modeSwitch.hidden=!inside;modeSwitch.textContent=writing?"읽기 모드로":"작성 모드로";
+  menuModeSwitch.textContent=writing?"읽기 모드로 전환":"작성 모드로 전환";
+  newStoryNav.hidden=!writing;accountSwitch.hidden=!writing;
   renderStoryNav();
+  if(!inside){renderLanding();return;}
   const rooms=state.themes.filter(t=>t.type==="story");
   const room=rooms.find(t=>t.id===selectedStoryId);
   const roomIds=new Set(rooms.map(t=>t.id));
@@ -753,18 +825,18 @@ function render(){
   header.append(element("h1","",room?room.title||"제목 없는 이야기":defaultStoryName()));
   const tools=element("div","room-tools");
   if(selectedUser)tools.append(btn(selectedUser+" ×",()=>filterByUser(selectedUser)));
-  if(room&&currentUser===room.owner)tools.append(btn("이름 변경",()=>storyEditor(room)),btn("삭제",()=>deleteStory(room.id)));
-  if(!room&&currentUser&&isLoaded)tools.append(btn("이름 변경",renameDefaultStory));
-  if(isLoaded)tools.append(btn("공유하기",()=>shareStory(room?.id||null)));
+  if(writing&&room&&currentUser===room.owner)tools.append(btn("이름 변경",()=>storyEditor(room)),btn("삭제",()=>deleteStory(room.id)));
+  if(writing&&!room&&currentUser&&isLoaded)tools.append(btn("이름 변경",renameDefaultStory));
+  if(isLoaded&&(writing||(room?room.shareCode:state.defaultStoryShareCode)))tools.append(btn("공유하기",()=>shareStory(room?.id||null)));
   header.append(tools);story.append(header);
   // Older standalone story text remains available without changing its stored data.
   if(room?.body)story.append(element("div","card story-body",room.body));
   const poems=state.themes.filter(t=>t.type!=="story"&&(room?t.storyId===room.id:!roomIds.has(t.storyId)));
   const list=selectedUser?poems.filter(t=>t.owner===selectedUser):poems;
-  if(isLoaded&&!list.length)story.append(element("p","room-empty",selectedUser?"이 사용자가 작성한 N행시가 없어요.":"아직 N행시가 없어요. 오른쪽 ＋로 추가해 보세요."));
+  if(isLoaded&&!list.length)story.append(element("p","room-empty",selectedUser?"이 사용자가 작성한 N행시가 없어요.":writing?"아직 N행시가 없어요. 오른쪽 ＋로 추가해 보세요.":"아직 작성된 N행시가 없어요."));
   list.forEach(t=>{
     const card=element("div","card"), head=element("div","card-head");
-    const owner=btn(t.owner||"",()=>filterByUser(t.owner),"card-owner");
+    const owner=writing?btn(t.owner||"",()=>filterByUser(t.owner),"card-owner"):element("span","card-owner",t.owner||"");
     owner.style.color=colorFor(t.owner);
     head.append(element("b","",t.title||""),owner);card.append(head);
     if(t.prologue)card.append(poemExtra("프롤로그",t.prologue,"prologue"));
@@ -772,7 +844,7 @@ function render(){
       const line=element("div","line"), body=element("span");
       body.append(element("b","",l.letter||""),document.createTextNode(": "+(l.text||"")));
       line.append(body);
-      if(currentUser&&currentUser===t.owner){
+      if(writing&&currentUser&&currentUser===t.owner){
         const wrap=element("div"), menu=element("div","line-menu");
         const more=btn("⋮",e=>{
           e.stopPropagation();const was=menu.classList.contains("show");
@@ -787,9 +859,9 @@ function render(){
     if(t.epilogue)card.append(poemExtra("에필로그",t.epilogue,"epilogue"));
     const likes=Array.isArray(t.likes)?t.likes:[];
     const actions=element("div","card-actions");
-    const like=btn((likes.includes(currentUser)?"❤️":"🤍")+" "+likes.length,()=>toggleLike(t.id),"like");
+    const like=writing?btn((likes.includes(currentUser)?"❤️":"🤍")+" "+likes.length,()=>toggleLike(t.id),"like"):element("span","reading-like","♡ "+likes.length);
     like.setAttribute("aria-label","좋아요 "+likes.length);actions.append(like);
-    if(currentUser&&currentUser===t.owner)actions.append(btn("프롤로그 · 에필로그",()=>editPoemExtras(t.id),"edit-extras"));
+    if(writing&&currentUser&&currentUser===t.owner)actions.append(btn("프롤로그 · 에필로그",()=>editPoemExtras(t.id),"edit-extras"));
     card.append(actions);story.append(card);
   });
 }
@@ -817,7 +889,6 @@ window.addEventListener("scroll",()=>{
   scrollBtn.classList.add("show");clearTimeout(timer);timer=setTimeout(()=>scrollBtn.classList.remove("show"),1500);
 });
 render();renderMenuUsers();
-if(!currentUser)changeUser(true);
 
 </script>
 </body>
