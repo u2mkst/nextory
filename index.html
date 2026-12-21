@@ -172,6 +172,11 @@ body.dark .line-menu {
 .room-header h1{font-family:Ria,sans-serif;font-size:23px;margin:0;overflow-wrap:anywhere;min-width:0;}
 .room-tools{display:flex;gap:4px;}
 .room-tools button{font:inherit;font-size:12px;border:0;background:var(--card);color:var(--text);padding:8px 11px;border-radius:8px;cursor:pointer;}
+.share-code-field{font-size:22px!important;font-weight:bold;text-align:center;letter-spacing:.15em;}
+.share-copy-row{display:flex;gap:8px;flex-wrap:wrap;}
+.share-copy-row button{background:#4F7CFF;color:white;flex:1;}
+.share-note{font-size:12px;color:#888;line-height:1.5;}
+.share-result{font-size:12px;margin:10px 0;color:var(--text);}
 .room-empty{color:#888;text-align:center;margin:36px 0;line-height:1.6;}
 .menuUser{display:flex;justify-content:space-between; margin-bottom: 8px;}
 
@@ -221,6 +226,7 @@ body.dark .poem-extra h4{color:#aaa;}
 <div id="sideMenu" aria-label="이야기 메뉴">
   <div class="menu-top"><strong>KST Nextory</strong><button class="menu-close" onclick="closeMenu()" aria-label="메뉴 닫기">×</button></div>
   <button class="nav-button primary" onclick="startStory()">＋ 새로운 이야기</button>
+  <button class="nav-button" onclick="openShareCodeDialog()">코드로 이야기 열기</button>
   <div class="story-nav-section">
     <h3>이야기 목록</h3>
     <div id="storyNav"></div>
@@ -284,6 +290,8 @@ const connectionStatus=document.getElementById("connectionStatus");
 let state={themes:[],users:[],colors:{}};
 let currentUser="";
 let selectedUser=null, selectedStoryId=null, isLoaded=false, modalConfig={};
+let pendingShareCode="",lastSnapshotFromCache=false;
+try{pendingShareCode=normalizeShareCode(new URL(window.location.href).searchParams.get("story")||"");}catch(e){}
 let modalVersion=0, busy=false;
 try { currentUser=(localStorage.getItem(USER_KEY)||"").trim(); } catch(e){ console.warn("Local storage unavailable",e); }
 
@@ -323,7 +331,7 @@ async function mutate(change, actor=currentUser){
       const changed=change(data);
       if(!snap.exists || registered || changed){
         // Preserve legacy fields and documents; do not share the local active account.
-        tx.set(docRef,{themes:data.themes,users:data.users,colors:data.colors,...(typeof data.defaultStoryTitle==="string"?{defaultStoryTitle:data.defaultStoryTitle}:{})},{merge:true});
+        tx.set(docRef,{themes:data.themes,users:data.users,colors:data.colors,...(typeof data.defaultStoryTitle==="string"?{defaultStoryTitle:data.defaultStoryTitle}:{}),...(typeof data.defaultStoryShareCode==="string"?{defaultStoryShareCode:data.defaultStoryShareCode}:{})},{merge:true});
       }
     });
   }catch(e){
@@ -341,10 +349,12 @@ setStatus("서버에 연결하는 중…");
 docRef.onSnapshot(doc=>{
   state=normalize(doc.exists?doc.data():{});
   isLoaded=true;
+  lastSnapshotFromCache=Boolean(doc.metadata?.fromCache);
   setStatus("");
   render();
   renderMenuUsers();
   registerCurrentUser();
+  applyPendingShareCode();
 },e=>{
   console.error("Nextory connection failed",e);
   isLoaded=false;
@@ -386,6 +396,7 @@ function openModal(config){
   modalConfirm.style.display=config.choice?"none":"";
   modalCancel.style.display=config.required?"none":"";
   modalConfirm.textContent=config.confirmText||"확인";
+  modalCancel.textContent=config.cancelText||"취소";
   config.build?.();
   modal.style.display="block";
   const first=modalContent.querySelector("input, .poem-extra-field:not([hidden]) textarea");
@@ -422,7 +433,7 @@ function changeUser(first=false){
       const name=requireText(field("userName"),"이름을 입력해 주세요.");
       if(name.length>24||/[\u0000-\u001f\u007f]/.test(name)||["__proto__","constructor","prototype"].includes(name)) throw new Error("사용할 수 없는 이름입니다.");
       try{localStorage.setItem(USER_KEY,name);}catch(e){console.warn("Local storage unavailable",e);}
-      currentUser=name;selectedUser=null;selectedStoryId=null;render();renderMenuUsers();registerCurrentUser();
+      currentUser=name;selectedUser=null;selectedStoryId=null;render();renderMenuUsers();registerCurrentUser();applyPendingShareCode();
     }
   });
 }
@@ -450,7 +461,7 @@ function storyEditor(existing){
           const t=data.themes.find(t=>t.type==="story"&&t.id===id&&t.owner===actor);
           if(!t)throw Object.assign(new Error("Room missing"),{code:"room-missing"});
           t.title=title;
-        }else data.themes.push({id,title,type:"story",owner:actor,likes:[],lines:[]});
+        }else data.themes.push({id,title,type:"story",owner:actor,likes:[],lines:[],shareCode:uniqueShareCode(data)});
         return true;
       },actor);
       openStory(id);
@@ -572,6 +583,106 @@ function element(tag,cls,content){
   const e=document.createElement(tag);if(cls)e.className=cls;if(content!==undefined)e.textContent=content;return e;
 }
 function btn(label,action,cls){const b=element("button",cls,label);b.type="button";b.onclick=action;return b;}
+function normalizeShareCode(value){return String(value||"").trim().toUpperCase().replace(/[\s-]/g,"");}
+function uniqueShareCode(data){
+  const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const used=new Set([data.defaultStoryShareCode,...data.themes.filter(t=>t.type==="story").map(t=>t.shareCode)].filter(Boolean));
+  for(let attempt=0;attempt<128;attempt++){
+    const bytes=new Uint8Array(8);
+    if(globalThis.crypto?.getRandomValues)globalThis.crypto.getRandomValues(bytes);
+    else for(let i=0;i<bytes.length;i++)bytes[i]=Math.floor(Math.random()*256);
+    const code=Array.from(bytes,b=>alphabet[b%alphabet.length]).join("");
+    if(!used.has(code))return code;
+  }
+  throw new Error("Could not generate unique code");
+}
+function resolveShareCode(code){
+  const normalized=normalizeShareCode(code);
+  if(!/^[A-Z2-9]{8}$/.test(normalized))return undefined;
+  if(state.defaultStoryShareCode===normalized)return {id:null};
+  const room=state.themes.find(t=>t.type==="story"&&t.shareCode===normalized);
+  return room?{id:room.id}:undefined;
+}
+function jumpToSharedRoom(room){
+  if(room.id===null)goHome();else openStory(room.id);
+}
+function applyPendingShareCode(){
+  if(!pendingShareCode||!currentUser||!isLoaded)return;
+  const room=resolveShareCode(pendingShareCode);
+  if(room){pendingShareCode="";jumpToSharedRoom(room);}
+  else if(!lastSnapshotFromCache){pendingShareCode="";setStatus("공유 코드에 해당하는 이야기를 찾을 수 없습니다.");}
+}
+function openShareCodeDialog(){
+  closeMenu();
+  if(!currentUser){changeUser(true);return;}
+  openModal({
+    title:"코드로 이야기 열기",confirmText:"열기",
+    build:()=>{
+      const input=makeField("이야기 공유 코드","joinCode","",false,20);
+      input.autocapitalize="characters";input.placeholder="예: ABCD2345";
+    },
+    onSubmit:()=>{
+      if(!isLoaded)throw new Error("서버 연결을 먼저 확인해 주세요.");
+      const code=normalizeShareCode(field("joinCode"));
+      if(!/^[A-Z2-9]{8}$/.test(code))throw new Error("8자리 공유 코드를 입력해 주세요.");
+      const room=resolveShareCode(code);
+      if(!room)throw new Error("해당 코드를 가진 이야기를 찾을 수 없어요.");
+      jumpToSharedRoom(room);
+    }
+  });
+}
+async function copyShareField(input,status){
+  try{
+    if(globalThis.navigator?.clipboard?.writeText)await navigator.clipboard.writeText(input.value);
+    else{
+      input.focus();input.select();
+      if(!document.execCommand?.("copy"))throw new Error("Clipboard unavailable");
+    }
+    status.textContent="복사했어요.";
+  }catch(e){
+    input.focus();input.select();status.textContent="자동 복사가 되지 않으면 선택된 내용을 직접 복사해 주세요.";
+  }
+}
+async function shareStory(roomId=selectedStoryId){
+  closeMenu();
+  if(!currentUser){changeUser(true);return;}
+  if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
+  const room=roomId?state.themes.find(t=>t.type==="story"&&t.id===roomId):null;
+  if(roomId&&!room){alert("이야기를 찾을 수 없어요.");return;}
+  const name=room?room.title:defaultStoryName(),actor=currentUser;
+  openModal({title:"이야기 공유",choice:true,cancelText:"닫기",build:()=>modalContent.append(element("p","share-note","공유 코드를 불러오는 중…"))});
+  const version=modalVersion;
+  try{
+    let code=room?room.shareCode:state.defaultStoryShareCode;
+    if(!code){
+      await mutate(data=>{
+        if(roomId){
+          const target=data.themes.find(t=>t.type==="story"&&t.id===roomId);
+          if(!target)throw Object.assign(new Error("Room missing"),{code:"room-missing"});
+          if(target.shareCode){code=target.shareCode;return false;}
+          code=target.shareCode=uniqueShareCode(data);
+        }else{
+          if(data.defaultStoryShareCode){code=data.defaultStoryShareCode;return false;}
+          code=data.defaultStoryShareCode=uniqueShareCode(data);
+        }
+        return true;
+      },actor);
+    }
+    if(version!==modalVersion)return;
+    modalContent.replaceChildren();
+    modalContent.append(element("p","",name||"제목 없는 이야기"));
+    const codeInput=makeField("공유 코드","shareCode",code,false,8);codeInput.readOnly=true;codeInput.className="share-code-field";
+    let link="";
+    try{const url=new URL(window.location.href);url.searchParams.set("story",code);url.hash="";link=url.href;}catch(e){}
+    const linkInput=makeField("공유 링크","shareLink",link);linkInput.readOnly=true;
+    const row=element("div","share-copy-row"), result=element("div","share-result");
+    result.setAttribute("role","status");
+    row.append(btn("코드 복사",()=>copyShareField(codeInput,result)),btn("링크 복사",()=>copyShareField(linkInput,result)));
+    modalContent.append(row,result,element("p","share-note","코드나 링크를 받은 사람은 이 이야기를 바로 열 수 있어요."));
+  }catch(e){
+    if(version===modalVersion){modalContent.replaceChildren();modalError.textContent=e.message||"공유 코드를 만들지 못했습니다.";}
+  }
+}
 function defaultStoryName(){
   return typeof state.defaultStoryTitle==="string"&&state.defaultStoryTitle.trim()?state.defaultStoryTitle:"기본 이야기";
 }
@@ -631,6 +742,7 @@ function render(){
   if(selectedUser)tools.append(btn(selectedUser+" ×",()=>filterByUser(selectedUser)));
   if(room&&currentUser===room.owner)tools.append(btn("이름 변경",()=>storyEditor(room)),btn("삭제",()=>deleteStory(room.id)));
   if(!room&&currentUser&&isLoaded)tools.append(btn("이름 변경",renameDefaultStory));
+  if(isLoaded)tools.append(btn("공유하기",()=>shareStory(room?.id||null)));
   header.append(tools);story.append(header);
   // Older standalone story text remains available without changing its stored data.
   if(room?.body)story.append(element("div","card story-body",room.body));
