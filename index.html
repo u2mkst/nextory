@@ -183,6 +183,18 @@ body.dark .line-menu {
 .modal-box{box-sizing:border-box;width:min(100%,420px);margin:min(15vh,100px) auto;max-height:calc(100dvh - 40px);overflow:auto}
 .modal-box input,.modal-box textarea{box-sizing:border-box;width:100%;padding:10px;margin:6px 0 14px;border:1px solid #aaa;border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
 .modal-box textarea{resize:vertical;min-height:130px;line-height:1.5}
+.poem-extra-editor{margin:4px 0 10px;}
+.modal-box .extra-toggle{background:transparent;color:#4F7CFF;border:1px solid rgba(79,124,255,.28);font-size:12px;padding:6px 10px;border-radius:7px;}
+body.dark .modal-box .extra-toggle{color:#a3b8ff;}
+.poem-extra-field{margin-top:8px;}
+.poem-extra-field[hidden]{display:none;}
+.poem-extra-field textarea{min-height:86px;margin:0 0 8px;}
+.poem-extra{margin:6px 0 12px;padding:11px 12px;border-radius:9px;background:var(--bg);}
+.poem-extra.epilogue{margin:12px 0 6px;}
+.poem-extra h4{font-size:12px;color:#777;margin:0 0 5px;}
+body.dark .poem-extra h4{color:#aaa;}
+.poem-extra-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:14px;}
+.card-actions .edit-extras{font-size:12px;color:#888;}
 .modal-box label{display:block;font-size:13px;font-weight:bold;margin-top:8px}
 .modal-choice{display:block;width:100%;padding:14px!important;margin:8px 0;background:var(--bg);color:var(--text);text-align:left}
 #modalError{font-size:13px;color:#e45d5d;margin:4px 0 14px;overflow-wrap:anywhere}
@@ -373,7 +385,7 @@ function openModal(config){
   modalConfirm.textContent=config.confirmText||"확인";
   config.build?.();
   modal.style.display="block";
-  const first=modalContent.querySelector("input, textarea");
+  const first=modalContent.querySelector("input, .poem-extra-field:not([hidden]) textarea");
   if(first) setTimeout(()=>first.focus(),60);
 }
 function hideModal(){modal.style.display="none";modalVersion++;}
@@ -447,17 +459,41 @@ function poemTitle(roomId=null){
     poemEditor(title,roomId);
   }});
 }
+function optionalPoemText(label,id,value=""){
+  const wrap=element("div","poem-extra-editor");
+  const toggle=element("button","extra-toggle");
+  toggle.type="button";
+  const fieldWrap=element("div","poem-extra-field");
+  const input=document.createElement("textarea");
+  input.id=id;input.value=value||"";input.maxLength=5000;
+  input.setAttribute("aria-label",label);
+  input.placeholder=label+" 내용을 입력하세요.";
+  fieldWrap.id=id+"-wrap";fieldWrap.append(input);
+  toggle.setAttribute("aria-controls",fieldWrap.id);
+  let expanded=Boolean(value);
+  function refresh(){
+    fieldWrap.hidden=!expanded;
+    toggle.textContent=(expanded?"− ":"＋ ")+label;
+    toggle.setAttribute("aria-expanded",String(expanded));
+  }
+  toggle.onclick=()=>{expanded=!expanded;refresh();if(expanded)input.focus();};
+  refresh();wrap.append(toggle,fieldWrap);modalContent.append(wrap);
+  return ()=>expanded?input.value.trim():"";
+}
 function poemEditor(title,roomId=null){
   const actor=currentUser, letters=Array.from(title);
+  let getPrologue,getEpilogue;
   openModal({title:title+" · N행시",confirmText:"저장",build:()=>{
+    getPrologue=optionalPoemText("프롤로그","poemPrologue");
     letters.forEach((letter,i)=>makeField(letter,"poem-"+i,"",false,2000));
+    getEpilogue=optionalPoemText("에필로그","poemEpilogue");
   },onSubmit:async()=>{
     const lines=letters.map((letter,i)=>({id:newId(),letter,text:requireText(field("poem-"+i),"모든 행을 입력해 주세요.")}));
-    const id=newId();
+    const id=newId(),prologue=getPrologue(),epilogue=getEpilogue();
     await mutate(data=>{
       if(roomId&&!data.themes.some(t=>t.type==="story"&&t.id===roomId))
         throw Object.assign(new Error("Room missing"),{code:"room-missing"});
-      data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem",...(roomId?{storyId:roomId}:{})});
+      data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem",...(roomId?{storyId:roomId}:{}),...(prologue?{prologue}:{}),...(epilogue?{epilogue}:{})});
       return true;
     },actor);
     if(roomId)openStory(roomId);else goHome();
@@ -487,8 +523,29 @@ function editLine(tid,lid){
     },actor);
   }});
 }
+function editPoemExtras(tid){
+  const actor=currentUser;
+  const t=state.themes.find(x=>x.type!=="story"&&x.id===tid&&x.owner===actor);
+  if(!t)return;
+  let getPrologue,getEpilogue;
+  openModal({title:"프롤로그 · 에필로그 수정",confirmText:"저장",build:()=>{
+    getPrologue=optionalPoemText("프롤로그","editPrologue",t.prologue||"");
+    getEpilogue=optionalPoemText("에필로그","editEpilogue",t.epilogue||"");
+  },onSubmit:async()=>{
+    const prologue=getPrologue(),epilogue=getEpilogue();
+    await mutate(data=>{
+      const target=data.themes.find(x=>x.type!=="story"&&x.id===tid&&x.owner===actor);
+      if(!target)return false;
+      if(prologue)target.prologue=prologue;else delete target.prologue;
+      if(epilogue)target.epilogue=epilogue;else delete target.epilogue;
+      return true;
+    },actor);
+  }});
+}
 function deleteLine(tid,lid){
-  if(!confirm("이 줄을 정말 삭제하시겠습니까?"))return;
+  const t=state.themes.find(x=>x.id===tid&&x.owner===currentUser);
+  const message=t?.lines?.length===1&&(t.prologue||t.epilogue)?"마지막 행을 삭제하면 프롤로그와 에필로그를 포함한 N행시 전체가 삭제됩니다. 계속할까요?":"이 줄을 정말 삭제하시겠습니까?";
+  if(!confirm(message))return;
   const actor=currentUser;
   perform(data=>{
     const t=data.themes.find(x=>x.id===tid&&x.owner===actor);if(!t)return false;
@@ -525,6 +582,11 @@ function renderStoryNav(){
     storyNav.append(item);
   });
 }
+function poemExtra(label,content,cls){
+  const section=element("div","poem-extra "+cls);
+  section.append(element("h4","",label),element("div","poem-extra-text",content));
+  return section;
+}
 function render(){
   story.replaceChildren();
   renderStoryNav();
@@ -551,6 +613,7 @@ function render(){
     const owner=btn(t.owner||"",()=>filterByUser(t.owner),"card-owner");
     owner.style.color=colorFor(t.owner);
     head.append(element("b","",t.title||""),owner);card.append(head);
+    if(t.prologue)card.append(poemExtra("프롤로그",t.prologue,"prologue"));
     (t.lines||[]).forEach(l=>{
       const line=element("div","line"), body=element("span");
       body.append(element("b","",l.letter||""),document.createTextNode(": "+(l.text||"")));
@@ -567,10 +630,12 @@ function render(){
       }
       card.append(line);
     });
+    if(t.epilogue)card.append(poemExtra("에필로그",t.epilogue,"epilogue"));
     const likes=Array.isArray(t.likes)?t.likes:[];
     const actions=element("div","card-actions");
     const like=btn((likes.includes(currentUser)?"❤️":"🤍")+" "+likes.length,()=>toggleLike(t.id),"like");
     like.setAttribute("aria-label","좋아요 "+likes.length);actions.append(like);
+    if(currentUser&&currentUser===t.owner)actions.append(btn("프롤로그 · 에필로그",()=>editPoemExtras(t.id),"edit-extras"));
     card.append(actions);story.append(card);
   });
 }
