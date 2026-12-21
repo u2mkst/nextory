@@ -139,10 +139,30 @@ body.dark .line-menu {
 #overlay{position:fixed;top:0;left:0;width:100%;height:100%;display:none; z-index: 900;}
 #overlay.open{display:block;}
 #sideMenu{
-  position:fixed;top:0;left:-280px;width:260px;height:100%;
-  background:var(--card);padding:20px;transition:0.3s; z-index: 999;
+  position:fixed;top:0;left:0;width:min(320px,88vw);height:100dvh;box-sizing:border-box;
+  background:var(--card);padding:18px;z-index:999;display:flex;flex-direction:column;gap:14px;
+  transform:translateX(-100%);visibility:hidden;transition:transform .24s ease,visibility .24s;
+  box-shadow:0 0 24px rgba(0,0,0,.15);
 }
-#sideMenu.open{left:0;}
+#sideMenu.open{transform:translateX(0);visibility:visible;}
+#overlay.open{background:rgba(0,0,0,.28);}
+.menu-top{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.menu-top strong{font-family:Ria;font-size:18px;}
+.nav-button{border:0;background:transparent;color:var(--text);font:inherit;text-align:left;border-radius:9px;padding:11px 12px;cursor:pointer;width:100%;box-sizing:border-box;}
+.nav-button:hover,.nav-button.active{background:rgba(79,124,255,.13);}
+.nav-button.primary{background:#4F7CFF;color:white;font-weight:bold;}
+.nav-button.primary:hover{background:#3d68e3;}
+.menu-close{border:0;background:none;color:var(--text);font-size:22px;cursor:pointer;}
+.story-nav-section{min-height:0;flex:1;display:flex;flex-direction:column;gap:8px;overflow:hidden;}
+.story-nav-section h3,.menu-account h3{font-size:13px;margin:0;color:#888;}
+#storyNav{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:4px;}
+#storyNav .nav-button{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex-shrink:0;}
+.menu-account{border-top:1px solid rgba(128,128,128,.22);padding-top:12px;max-height:42%;overflow:auto;display:flex;flex-direction:column;gap:8px;}
+#menuUsers{max-height:112px;overflow:auto;}
+.story-title-button{background:none;border:0;padding:0;font:inherit;font-size:18px;font-weight:bold;color:var(--text);text-align:left;cursor:pointer;overflow-wrap:anywhere;min-width:0;}
+.story-title-button:hover{text-decoration:underline;}
+.back-to-feed{align-self:flex-start;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:8px 0;}
+.nav-empty{font-size:13px;color:#888;padding:4px 12px;}
 .menuUser{display:flex;justify-content:space-between; margin-bottom: 8px;}
 
 .story-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:4px 2px 10px}
@@ -169,19 +189,27 @@ body.dark .line-menu {
 
 <div class="header">
   <div class="left">
-    <button class="menuBtn" onclick="toggleMenu()">☰</button>
+    <button id="menuToggle" class="menuBtn" onclick="toggleMenu()" aria-label="메뉴 열기" aria-controls="sideMenu" aria-expanded="false">☰</button>
     <div class="title" onclick="goHome()">KST Nextory</div>
   </div>
 </div>
 
 <div id="overlay" onclick="closeMenu()"></div>
 
-<div id="sideMenu">
-  <h3>사용자</h3>
-  <div id="menuUsers"></div>
-  <hr>
-  <button onclick="toggleDark()" style="padding:8px; width:100%; text-align:left; border:none; background:none; cursor:pointer; font-family:'Paperozi'; color:var(--text);">🌙 다크모드</button><br>
-  <button onclick="changeUser()" style="padding:8px; width:100%; text-align:left; border:none; background:none; cursor:pointer; font-family:'Paperozi'; color:var(--text);">👤 계정 변경</button>
+<div id="sideMenu" aria-label="이야기 메뉴">
+  <div class="menu-top"><strong>KST Nextory</strong><button class="menu-close" onclick="closeMenu()" aria-label="메뉴 닫기">×</button></div>
+  <button class="nav-button primary" onclick="startStory()">＋ 새로운 이야기</button>
+  <button class="nav-button" id="homeNav" onclick="goHome()">전체 글</button>
+  <div class="story-nav-section">
+    <h3>이야기 목록</h3>
+    <div id="storyNav"></div>
+  </div>
+  <div class="menu-account">
+    <h3>사용자</h3>
+    <div id="menuUsers"></div>
+    <button class="nav-button" onclick="toggleDark()">🌙 다크모드</button>
+    <button class="nav-button" onclick="changeUser()">👤 계정 변경</button>
+  </div>
 </div>
 
 <div id="connectionStatus" role="status"></div>
@@ -207,6 +235,9 @@ const scrollBtn = document.getElementById("scrollBtn");
 const sideMenu = document.getElementById("sideMenu");
 const overlay = document.getElementById("overlay");
 const menuUsers = document.getElementById("menuUsers");
+const storyNav = document.getElementById("storyNav");
+const homeNav = document.getElementById("homeNav");
+const menuToggle = document.getElementById("menuToggle");
 const modal = document.getElementById("modal");
 const modalTitle = document.getElementById("modalTitle");
 const modalContent = document.getElementById("modalContent");
@@ -232,7 +263,7 @@ const connectionStatus=document.getElementById("connectionStatus");
 
 let state={themes:[],users:[],colors:{}};
 let currentUser="";
-let selectedUser=null, isLoaded=false, modalConfig={};
+let selectedUser=null, selectedStoryId=null, isLoaded=false, modalConfig={};
 let modalVersion=0, busy=false;
 try { currentUser=(localStorage.getItem(USER_KEY)||"").trim(); } catch(e){ console.warn("Local storage unavailable",e); }
 
@@ -298,9 +329,20 @@ docRef.onSnapshot(doc=>{
   setStatus(errorMessage(e));
 });
 
-function goHome(){selectedUser=null;render();closeMenu();}
-function toggleMenu(){sideMenu.classList.toggle("open");overlay.classList.toggle("open");}
-function closeMenu(){sideMenu.classList.remove("open");overlay.classList.remove("open");}
+function goHome(){selectedUser=null;selectedStoryId=null;render();closeMenu();window.scrollTo(0,0);}
+function toggleMenu(){
+  const open=sideMenu.classList.toggle("open");
+  overlay.classList.toggle("open",open);
+  menuToggle.setAttribute("aria-expanded",String(open));
+}
+function closeMenu(){sideMenu.classList.remove("open");overlay.classList.remove("open");menuToggle.setAttribute("aria-expanded","false");}
+function openStory(id){selectedUser=null;selectedStoryId=id;render();closeMenu();window.scrollTo(0,0);}
+function startStory(){
+  closeMenu();
+  if(!currentUser){changeUser(true);return;}
+  if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
+  storyEditor();
+}
 function toggleDark(){document.body.classList.toggle("dark");}
 
 function makeField(label,id,value="",multiline=false,maxLength){
@@ -358,7 +400,7 @@ function changeUser(first=false){
       const name=requireText(field("userName"),"이름을 입력해 주세요.");
       if(name.length>24||/[\u0000-\u001f\u007f]/.test(name)||["__proto__","constructor","prototype"].includes(name)) throw new Error("사용할 수 없는 이름입니다.");
       try{localStorage.setItem(USER_KEY,name);}catch(e){console.warn("Local storage unavailable",e);}
-      currentUser=name;selectedUser=null;render();renderMenuUsers();registerCurrentUser();
+      currentUser=name;selectedUser=null;selectedStoryId=null;render();renderMenuUsers();registerCurrentUser();
     }
   });
 }
@@ -393,6 +435,7 @@ function storyEditor(existing){
         }else data.themes.push({id,title,body,type:"story",owner:actor,likes:[],lines:[]});
         return true;
       },actor);
+      if(!existing)openStory(id);
     }
   });
 }
@@ -449,22 +492,40 @@ function deleteLine(tid,lid){
 function deleteStory(tid){
   if(!confirm("이 이야기를 정말 삭제하시겠습니까?"))return;
   const actor=currentUser;
-  perform(data=>{data.themes=data.themes.filter(x=>!(x.id===tid&&x.owner===actor));return true;});
+  mutate(data=>{data.themes=data.themes.filter(x=>!(x.id===tid&&x.owner===actor));return true;},actor)
+    .then(()=>{if(selectedStoryId===tid)goHome();}).catch(e=>alert(e.message));
 }
-function filterByUser(u){selectedUser=selectedUser===u?null:u;render();}
+function filterByUser(u){selectedStoryId=null;selectedUser=selectedUser===u?null:u;render();}
 function element(tag,cls,content){
   const e=document.createElement(tag);if(cls)e.className=cls;if(content!==undefined)e.textContent=content;return e;
 }
 function btn(label,action,cls){const b=element("button",cls,label);b.type="button";b.onclick=action;return b;}
+function renderStoryNav(){
+  storyNav.replaceChildren();
+  const all=state.themes.filter(t=>t.type==="story").slice().reverse();
+  homeNav.classList.toggle("active",!selectedStoryId&&!selectedUser);
+  homeNav.setAttribute("aria-current",!selectedStoryId&&!selectedUser?"page":"false");
+  if(!all.length)storyNav.append(element("p","nav-empty",isLoaded?"아직 이야기가 없어요.":"불러오는 중…"));
+  all.forEach(t=>{
+    const item=btn(t.title||"제목 없는 이야기",()=>openStory(t.id),"nav-button");
+    item.title=t.title||"제목 없는 이야기";
+    item.classList.toggle("active",selectedStoryId===t.id);
+    item.setAttribute("aria-current",selectedStoryId===t.id?"page":"false");
+    storyNav.append(item);
+  });
+}
 function render(){
   story.replaceChildren();
-  const list=selectedUser?state.themes.filter(t=>t.owner===selectedUser):state.themes;
-  if(isLoaded&&!list.length) story.append(element("p","","아직 작성된 글이 없어요."));
+  renderStoryNav();
+  const list=selectedStoryId?state.themes.filter(t=>t.id===selectedStoryId&&t.type==="story"):selectedUser?state.themes.filter(t=>t.owner===selectedUser):state.themes;
+  if(selectedStoryId)story.append(btn("← 전체 글",goHome,"back-to-feed"));
+  if(isLoaded&&!list.length)story.append(element("p","",selectedStoryId?"이야기를 불러올 수 없어요.":"아직 작성된 글이 없어요."));
   list.forEach(t=>{
     const card=element("div","card"), head=element("div","card-head");
     const owner=btn(t.owner||"",()=>filterByUser(t.owner),"card-owner");
     owner.style.color=colorFor(t.owner);
-    head.append(element("b","",t.title||""),owner);card.append(head);
+    const title=t.type==="story"&&!selectedStoryId?btn(t.title||"제목 없는 이야기",()=>openStory(t.id),"story-title-button"):element("b","",t.title||"");
+    head.append(title,owner);card.append(head);
     if(t.type==="story"){
       card.append(element("div","story-body",t.body||""));
     }else{
