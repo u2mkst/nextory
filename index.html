@@ -173,10 +173,7 @@ body.dark .line-menu {
 .room-tools{display:flex;gap:4px;}
 .room-tools button{font:inherit;font-size:12px;border:0;background:var(--card);color:var(--text);padding:8px 11px;border-radius:8px;cursor:pointer;}
 .share-code-field{font-size:22px!important;font-weight:bold;text-align:center;letter-spacing:.15em;}
-.share-copy-row{display:flex;gap:8px;flex-wrap:wrap;}
-.share-copy-row button{background:#4F7CFF;color:white;flex:1;}
 .share-note{font-size:12px;color:#888;line-height:1.5;}
-.share-result{font-size:12px;margin:10px 0;color:var(--text);}
 .room-empty{color:#888;text-align:center;margin:36px 0;line-height:1.6;}
 .menuUser{display:flex;justify-content:space-between; margin-bottom: 8px;}
 
@@ -631,17 +628,25 @@ function openShareCodeDialog(){
     }
   });
 }
-async function copyShareField(input,status){
-  try{
-    if(globalThis.navigator?.clipboard?.writeText)await navigator.clipboard.writeText(input.value);
-    else{
-      input.focus();input.select();
-      if(!document.execCommand?.("copy"))throw new Error("Clipboard unavailable");
+function shareLinkFor(code){
+  const url=new URL(window.location.href);url.search="";
+  url.searchParams.set("story",code);url.hash="";return url.href;
+}
+function showShareFallback(name,code,canRetry){
+  const link=shareLinkFor(code);
+  openModal({
+    title:"이야기 공유",choice:!canRetry,cancelText:"닫기",confirmText:"공유 창 열기",
+    build:()=>{
+      modalContent.append(element("p","",name||"제목 없는 이야기"));
+      const codeInput=makeField("공유 코드","shareCode",code,false,8);codeInput.readOnly=true;codeInput.className="share-code-field";
+      const linkInput=makeField("공유 링크","shareLink",link);linkInput.readOnly=true;
+      modalContent.append(element("p","share-note",canRetry?"아래 버튼을 눌러 기기의 공유 창을 열어 주세요.":"이 브라우저에서는 기기의 공유 창을 지원하지 않습니다."));
+    },
+    onSubmit:async()=>{
+      try{await navigator.share({title:name||"KST Nextory",url:link});}
+      catch(e){if(e?.name!=="AbortError")throw new Error("공유 창을 열지 못했어요. 브라우저에서 공유 기능을 확인해 주세요.");}
     }
-    status.textContent="복사했어요.";
-  }catch(e){
-    input.focus();input.select();status.textContent="자동 복사가 되지 않으면 선택된 내용을 직접 복사해 주세요.";
-  }
+  });
 }
 async function shareStory(roomId=selectedStoryId){
   closeMenu();
@@ -650,11 +655,12 @@ async function shareStory(roomId=selectedStoryId){
   const room=roomId?state.themes.find(t=>t.type==="story"&&t.id===roomId):null;
   if(roomId&&!room){alert("이야기를 찾을 수 없어요.");return;}
   const name=room?room.title:defaultStoryName(),actor=currentUser;
-  openModal({title:"이야기 공유",choice:true,cancelText:"닫기",build:()=>modalContent.append(element("p","share-note","공유 코드를 불러오는 중…"))});
-  const version=modalVersion;
+  let code=room?room.shareCode:state.defaultStoryShareCode;
+  let version=null;
   try{
-    let code=room?room.shareCode:state.defaultStoryShareCode;
     if(!code){
+      openModal({title:"이야기 공유",choice:true,cancelText:"닫기",build:()=>modalContent.append(element("p","share-note","공유 링크를 준비하는 중…"))});
+      version=modalVersion;
       await mutate(data=>{
         if(roomId){
           const target=data.themes.find(t=>t.type==="story"&&t.id===roomId);
@@ -667,20 +673,27 @@ async function shareStory(roomId=selectedStoryId){
         }
         return true;
       },actor);
+      if(version!==modalVersion)return;
     }
-    if(version!==modalVersion)return;
-    modalContent.replaceChildren();
-    modalContent.append(element("p","",name||"제목 없는 이야기"));
-    const codeInput=makeField("공유 코드","shareCode",code,false,8);codeInput.readOnly=true;codeInput.className="share-code-field";
-    let link="";
-    try{const url=new URL(window.location.href);url.searchParams.set("story",code);url.hash="";link=url.href;}catch(e){}
-    const linkInput=makeField("공유 링크","shareLink",link);linkInput.readOnly=true;
-    const row=element("div","share-copy-row"), result=element("div","share-result");
-    result.setAttribute("role","status");
-    row.append(btn("코드 복사",()=>copyShareField(codeInput,result)),btn("링크 복사",()=>copyShareField(linkInput,result)));
-    modalContent.append(row,result,element("p","share-note","코드나 링크를 받은 사람은 이 이야기를 바로 열 수 있어요."));
+    if(typeof globalThis.navigator?.share!=="function"){
+      showShareFallback(name,code,false);return;
+    }
+    // Invoke the native share sheet directly while the click has user activation.
+    try{
+      await navigator.share({title:name||"KST Nextory",url:shareLinkFor(code)});
+      if(version!==null&&version===modalVersion)hideModal();
+    }catch(e){
+      if(e?.name==="AbortError"){
+        if(version!==null&&version===modalVersion)hideModal();
+        return;
+      }
+      // A slow first-time code lookup can consume the initial user gesture.
+      if(version===null||version===modalVersion)showShareFallback(name,code,true);
+    }
   }catch(e){
-    if(version===modalVersion){modalContent.replaceChildren();modalError.textContent=e.message||"공유 코드를 만들지 못했습니다.";}
+    if(version!==null&&version===modalVersion){
+      modalContent.replaceChildren();modalError.textContent=e.message||"공유 링크를 만들지 못했습니다.";
+    }else if(version===null)alert(e.message||"공유 링크를 만들지 못했습니다.");
   }
 }
 function defaultStoryName(){
