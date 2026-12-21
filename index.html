@@ -214,7 +214,7 @@ body.dark .line-menu {
 
 <div id="connectionStatus" role="status"></div>
 <div id="story"></div>
-<button id="fab" aria-label="새 글 쓰기">＋</button>
+<button id="fab" aria-label="새 N행시 추가">＋</button>
 <button id="scrollBtn">⬇</button>
 
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -405,14 +405,10 @@ function changeUser(first=false){
   });
 }
 function newId(){return globalThis.crypto?.randomUUID?.()||(Date.now()+"-"+Math.random().toString(36).slice(2));}
-function chooseWrite(){
+function startPoem(){
   if(!currentUser){changeUser(true);return;}
   if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
-  openModal({title:"새 글 쓰기",choice:true,build:()=>{
-    for(const [label,action] of [["새로운 이야기",()=>storyEditor()],["N행시",()=>poemTitle()]]){
-      const b=document.createElement("button");b.className="modal-choice";b.textContent=label;b.onclick=action;modalContent.append(b);
-    }
-  }});
+  poemTitle();
 }
 function storyEditor(existing){
   const actor=currentUser;
@@ -453,9 +449,10 @@ function poemEditor(title){
     const lines=letters.map((letter,i)=>({id:newId(),letter,text:requireText(field("poem-"+i),"모든 행을 입력해 주세요.")}));
     const id=newId();
     await mutate(data=>{data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem"});return true;},actor);
+    goHome();
   }});
 }
-fab.onclick=chooseWrite;
+fab.onclick=startPoem;
 
 function perform(change){mutate(change).catch(e=>alert(e.message));}
 function toggleLike(tid){
