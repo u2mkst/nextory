@@ -144,6 +144,24 @@ body.dark .line-menu {
 }
 #sideMenu.open{left:0;}
 .menuUser{display:flex;justify-content:space-between; margin-bottom: 8px;}
+
+.story-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:4px 2px 10px}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.card-head b{font-size:18px;overflow-wrap:anywhere;min-width:0}
+.card-owner{border:0;background:none;cursor:pointer;font:inherit;font-size:13px;font-weight:bold;overflow-wrap:anywhere;text-align:right}
+.card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card-actions button{font:inherit;background:none;border:0;color:var(--text);cursor:pointer;padding:6px}
+.line>span{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+#connectionStatus{padding:8px 20px;color:#888;font-size:12px;display:none}
+#connectionStatus:not(:empty){display:block}
+.modal{overflow:auto;box-sizing:border-box;padding:20px}
+.modal-box{box-sizing:border-box;width:min(100%,420px);margin:min(15vh,100px) auto;max-height:calc(100dvh - 40px);overflow:auto}
+.modal-box input,.modal-box textarea{box-sizing:border-box;width:100%;padding:10px;margin:6px 0 14px;border:1px solid #aaa;border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+.modal-box textarea{resize:vertical;min-height:130px;line-height:1.5}
+.modal-box label{display:block;font-size:13px;font-weight:bold;margin-top:8px}
+.modal-choice{display:block;width:100%;padding:14px!important;margin:8px 0;background:var(--bg);color:var(--text);text-align:left}
+#modalError{font-size:13px;color:#e45d5d;margin:4px 0 14px;overflow-wrap:anywhere}
+#story{padding-bottom:100px}
 </style>
 </head>
 
@@ -166,17 +184,19 @@ body.dark .line-menu {
   <button onclick="changeUser()" style="padding:8px; width:100%; text-align:left; border:none; background:none; cursor:pointer; font-family:'Paperozi'; color:var(--text);">👤 계정 변경</button>
 </div>
 
+<div id="connectionStatus" role="status"></div>
 <div id="story"></div>
-<button id="fab">＋</button>
+<button id="fab" aria-label="새 글 쓰기">＋</button>
 <button id="scrollBtn">⬇</button>
 
-<div class="modal" id="modal">
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="modal-box">
     <h3 id="modalTitle"></h3>
     <div id="modalContent"></div>
+    <div id="modalError" role="alert"></div>
     <div style="text-align:right;">
-      <button onclick="submitModal()" style="background:#4F7CFF; color:white;">확인</button>
-      <button onclick="closeModal()" style="background:#eee; color:#333;">취소</button>
+      <button id="modalConfirm" onclick="submitModal()" style="background:#4F7CFF; color:white;">확인</button>
+      <button id="modalCancel" onclick="closeModal()" style="background:#eee; color:#333;">취소</button>
     </div>
   </div>
 </div>
@@ -202,259 +222,306 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 const docRef = db.collection("stories").doc("main");
 
-let state={themes:[],users:[],colors:{},currentUser:""};
-let modalConfig={},selectedUser=null,isLoaded=false;
 
+const USER_KEY = "kst-nextory-user";
 const palette=["#ff6b6b","#6bcB77","#4d96ff","#ffd93d","#b983ff"];
+const modalConfirm=document.getElementById("modalConfirm");
+const modalCancel=document.getElementById("modalCancel");
+const modalError=document.getElementById("modalError");
+const connectionStatus=document.getElementById("connectionStatus");
 
-/* 홈으로 이동 함수 */
-function goHome() {
-  selectedUser = null;
-  render();
+let state={themes:[],users:[],colors:{}};
+let currentUser="";
+let selectedUser=null, isLoaded=false, modalConfig={};
+let modalVersion=0, busy=false;
+try { currentUser=(localStorage.getItem(USER_KEY)||"").trim(); } catch(e){ console.warn("Local storage unavailable",e); }
+
+function normalize(data){
+  return {...data, themes:Array.isArray(data.themes)?data.themes:[], users:Array.isArray(data.users)?data.users:[], colors:{...(data.colors||{})}};
+}
+function colorFor(u){
+  if(Object.prototype.hasOwnProperty.call(state.colors,u)) return state.colors[u];
+  const i=state.users.indexOf(u);
+  return palette[(i<0?state.users.length:i)%palette.length];
+}
+function ensureUser(data,u){
+  if(!u) return false;
+  let changed=false;
+  if(!data.users.includes(u)){data.users.push(u);changed=true;}
+  if(!Object.prototype.hasOwnProperty.call(data.colors,u)){
+    Object.defineProperty(data.colors,u,{value:palette[data.users.indexOf(u)%palette.length],enumerable:true,configurable:true,writable:true});
+    changed=true;
+  }
+  return changed;
+}
+function setStatus(message){connectionStatus.textContent=message;}
+function errorMessage(e){
+  if(e?.code==="permission-denied") return "저장소 접근 권한이 없습니다. Firebase 보안 규칙을 확인해 주세요.";
+  return "서버에 연결하거나 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+}
+async function mutate(change, actor=currentUser){
+  if(!actor) throw new Error("사용자 이름을 먼저 입력해 주세요.");
+  if(!isLoaded) throw new Error("데이터가 아직 연결되지 않았습니다. 잠시 후 다시 시도해 주세요.");
+  try{
+    await db.runTransaction(async tx=>{
+      const snap=await tx.get(docRef);
+      const data=normalize(snap.exists?snap.data():{});
+      const registered=ensureUser(data,actor);
+      const changed=change(data);
+      if(!snap.exists || registered || changed){
+        // Preserve legacy fields and documents; do not share the local active account.
+        tx.set(docRef,{themes:data.themes,users:data.users,colors:data.colors},{merge:true});
+      }
+    });
+  }catch(e){
+    console.error("Nextory save failed",e);
+    throw new Error(errorMessage(e));
+  }
+}
+function registerCurrentUser(){
+  if(!currentUser || !isLoaded) return;
+  if(state.users.includes(currentUser)&&Object.prototype.hasOwnProperty.call(state.colors,currentUser)) return;
+  mutate(()=>false).catch(e=>setStatus(e.message));
 }
 
-async function init(){
-  try {
-    const d=await docRef.get();
-    if(!d.exists){
-      await docRef.set({
-        themes:[],
-        users:["한이"],
-        colors:{ "한이":"#ff6b6b" },
-        currentUser:"한이"
+setStatus("서버에 연결하는 중…");
+docRef.onSnapshot(doc=>{
+  state=normalize(doc.exists?doc.data():{});
+  isLoaded=true;
+  setStatus("");
+  render();
+  renderMenuUsers();
+  registerCurrentUser();
+},e=>{
+  console.error("Nextory connection failed",e);
+  isLoaded=false;
+  setStatus(errorMessage(e));
+});
+
+function goHome(){selectedUser=null;render();closeMenu();}
+function toggleMenu(){sideMenu.classList.toggle("open");overlay.classList.toggle("open");}
+function closeMenu(){sideMenu.classList.remove("open");overlay.classList.remove("open");}
+function toggleDark(){document.body.classList.toggle("dark");}
+
+function makeField(label,id,value="",multiline=false,maxLength){
+  const l=document.createElement("label");l.htmlFor=id;l.textContent=label;
+  const input=document.createElement(multiline?"textarea":"input");
+  input.id=id;input.value=value;
+  if(maxLength) input.maxLength=maxLength;
+  modalContent.append(l,input);
+  return input;
+}
+function openModal(config){
+  modalVersion++;
+  modalConfig=config;busy=false;
+  modalTitle.textContent=config.title;
+  modalContent.replaceChildren();
+  modalError.textContent="";
+  modalConfirm.disabled=false;
+  modalCancel.disabled=false;
+  modalConfirm.style.display=config.choice?"none":"";
+  modalCancel.style.display=config.required?"none":"";
+  modalConfirm.textContent=config.confirmText||"확인";
+  config.build?.();
+  modal.style.display="block";
+  const first=modalContent.querySelector("input, textarea");
+  if(first) setTimeout(()=>first.focus(),60);
+}
+function hideModal(){modal.style.display="none";modalVersion++;}
+async function submitModal(){
+  if(busy || modal.style.display==="none") return;
+  const config=modalConfig,version=modalVersion;
+  busy=true;modalConfirm.disabled=true;modalCancel.disabled=true;modalError.textContent="";
+  try{
+    await config.onSubmit?.();
+    if(version===modalVersion) hideModal();
+  }catch(e){
+    if(version===modalVersion) modalError.textContent=e.message||"처리하지 못했습니다.";
+  }finally{
+    if(version===modalVersion){busy=false;modalConfirm.disabled=false;modalCancel.disabled=false;}
+  }
+}
+function closeModal(){
+  if(busy||modalConfig.required) return;
+  hideModal();
+}
+function field(id){return document.getElementById(id).value.trim();}
+function requireText(value,message){if(!value) throw new Error(message);return value;}
+function changeUser(first=false){
+  closeMenu();
+  openModal({
+    title:first?"사용자 이름을 입력하세요":"계정 변경",
+    required:first,
+    confirmText:"시작하기",
+    build:()=>{makeField("이름 또는 닉네임","userName",currentUser,false,24);},
+    onSubmit:()=>{
+      const name=requireText(field("userName"),"이름을 입력해 주세요.");
+      if(name.length>24||/[\u0000-\u001f\u007f]/.test(name)||["__proto__","constructor","prototype"].includes(name)) throw new Error("사용할 수 없는 이름입니다.");
+      try{localStorage.setItem(USER_KEY,name);}catch(e){console.warn("Local storage unavailable",e);}
+      currentUser=name;selectedUser=null;render();renderMenuUsers();registerCurrentUser();
+    }
+  });
+}
+function newId(){return globalThis.crypto?.randomUUID?.()||(Date.now()+"-"+Math.random().toString(36).slice(2));}
+function chooseWrite(){
+  if(!currentUser){changeUser(true);return;}
+  if(!isLoaded){alert("서버 연결을 먼저 확인해 주세요.");return;}
+  openModal({title:"새 글 쓰기",choice:true,build:()=>{
+    for(const [label,action] of [["새로운 이야기",()=>storyEditor()],["N행시",()=>poemTitle()]]){
+      const b=document.createElement("button");b.className="modal-choice";b.textContent=label;b.onclick=action;modalContent.append(b);
+    }
+  }});
+}
+function storyEditor(existing){
+  const actor=currentUser;
+  openModal({
+    title:existing?"이야기 수정":"새로운 이야기 쓰기",
+    confirmText:"저장",
+    build:()=>{
+      makeField("제목","storyTitle",existing?.title||"",false,100);
+      makeField("이야기","storyBody",existing?.body||"",true,20000);
+    },
+    onSubmit:async()=>{
+      const title=requireText(field("storyTitle"),"제목을 입력해 주세요.");
+      const body=requireText(field("storyBody"),"이야기를 입력해 주세요.");
+      const id=existing?.id||newId();
+      await mutate(data=>{
+        if(existing){
+          const t=data.themes.find(t=>t.id===id&&t.owner===actor);
+          if(!t) return false;
+          t.title=title;t.body=body;
+        }else data.themes.push({id,title,body,type:"story",owner:actor,likes:[],lines:[]});
+        return true;
+      },actor);
+    }
+  });
+}
+function poemTitle(){
+  openModal({title:"N행시 주제 추가",confirmText:"다음",build:()=>makeField("주제","poemTitle","",false,30),onSubmit:()=>{
+    const title=requireText(field("poemTitle"),"주제를 입력해 주세요.");
+    poemEditor(title);
+  }});
+}
+function poemEditor(title){
+  const actor=currentUser, letters=Array.from(title);
+  openModal({title:title+" · N행시",confirmText:"저장",build:()=>{
+    letters.forEach((letter,i)=>makeField(letter,"poem-"+i,"",false,2000));
+  },onSubmit:async()=>{
+    const lines=letters.map((letter,i)=>({id:newId(),letter,text:requireText(field("poem-"+i),"모든 행을 입력해 주세요.")}));
+    const id=newId();
+    await mutate(data=>{data.themes.push({id,title,owner:actor,lines,likes:[],type:"poem"});return true;},actor);
+  }});
+}
+fab.onclick=chooseWrite;
+
+function perform(change){mutate(change).catch(e=>alert(e.message));}
+function toggleLike(tid){
+  const actor=currentUser;
+  perform(data=>{
+    const t=data.themes.find(x=>x.id===tid);if(!t)return false;
+    const likes=Array.isArray(t.likes)?t.likes:[];
+    t.likes=likes.includes(actor)?likes.filter(x=>x!==actor):[...likes,actor];
+    return true;
+  });
+}
+function editLine(tid,lid){
+  const actor=currentUser;
+  const t=state.themes.find(x=>x.id===tid&&x.owner===actor);
+  const l=t?.lines?.find(x=>x.id===lid);if(!l)return;
+  openModal({title:"내용 수정",confirmText:"저장",build:()=>makeField("내용","lineEdit",l.text,false,2000),onSubmit:async()=>{
+    const value=requireText(field("lineEdit"),"내용을 입력해 주세요.");
+    await mutate(data=>{
+      const target=data.themes.find(x=>x.id===tid&&x.owner===actor)?.lines?.find(x=>x.id===lid);
+      if(!target)return false;target.text=value;return true;
+    },actor);
+  }});
+}
+function deleteLine(tid,lid){
+  if(!confirm("이 줄을 정말 삭제하시겠습니까?"))return;
+  const actor=currentUser;
+  perform(data=>{
+    const t=data.themes.find(x=>x.id===tid&&x.owner===actor);if(!t)return false;
+    t.lines=(t.lines||[]).filter(x=>x.id!==lid);
+    if(t.lines.length===0)data.themes=data.themes.filter(x=>x.id!==tid);
+    return true;
+  });
+}
+function deleteStory(tid){
+  if(!confirm("이 이야기를 정말 삭제하시겠습니까?"))return;
+  const actor=currentUser;
+  perform(data=>{data.themes=data.themes.filter(x=>!(x.id===tid&&x.owner===actor));return true;});
+}
+function filterByUser(u){selectedUser=selectedUser===u?null:u;render();}
+function element(tag,cls,content){
+  const e=document.createElement(tag);if(cls)e.className=cls;if(content!==undefined)e.textContent=content;return e;
+}
+function btn(label,action,cls){const b=element("button",cls,label);b.type="button";b.onclick=action;return b;}
+function render(){
+  story.replaceChildren();
+  const list=selectedUser?state.themes.filter(t=>t.owner===selectedUser):state.themes;
+  if(isLoaded&&!list.length) story.append(element("p","","아직 작성된 글이 없어요."));
+  list.forEach(t=>{
+    const card=element("div","card"), head=element("div","card-head");
+    const owner=btn(t.owner||"",()=>filterByUser(t.owner),"card-owner");
+    owner.style.color=colorFor(t.owner);
+    head.append(element("b","",t.title||""),owner);card.append(head);
+    if(t.type==="story"){
+      card.append(element("div","story-body",t.body||""));
+    }else{
+      (t.lines||[]).forEach(l=>{
+        const line=element("div","line"), body=element("span");
+        body.append(element("b","",l.letter||""),document.createTextNode(": "+(l.text||"")));
+        line.append(body);
+        if(currentUser&&currentUser===t.owner){
+          const wrap=element("div"), menu=element("div","line-menu");
+          const more=btn("⋮",e=>{
+            e.stopPropagation();const was=menu.classList.contains("show");
+            document.querySelectorAll(".line-menu").forEach(m=>m.classList.remove("show"));
+            if(!was)menu.classList.add("show");
+          },"more-btn");
+          menu.append(btn("수정",()=>editLine(t.id,l.id)),btn("삭제",()=>deleteLine(t.id,l.id),"btn-del"));
+          wrap.append(more,menu);line.append(wrap);
+        }
+        card.append(line);
       });
     }
-  } catch(e) { console.error(e); }
-}
-
-docRef.onSnapshot(doc=>{
-  if(doc.exists){
-    state=doc.data();
-    state.themes=state.themes||[];
-    state.users=state.users||[];
-    state.colors=state.colors||{};
-
-    if(!state.currentUser){
-      state.currentUser=state.users[0];
+    const likes=Array.isArray(t.likes)?t.likes:[];
+    const actions=element("div","card-actions");
+    const like=btn((likes.includes(currentUser)?"❤️":"🤍")+" "+likes.length,()=>toggleLike(t.id),"like");
+    like.setAttribute("aria-label","좋아요 "+likes.length);actions.append(like);
+    if(t.type==="story"&&currentUser&&currentUser===t.owner){
+      const group=element("div");
+      group.append(btn("수정",()=>storyEditor(t)),btn("삭제",()=>deleteStory(t.id)));
+      actions.append(group);
     }
-    state.users.forEach((u,i)=>{
-      if(!state.colors[u]){
-        state.colors[u]=palette[i%palette.length];
-      }
-    });
-
-    isLoaded=true;
-    render();
-    renderMenuUsers();
-  }
+    card.append(actions);story.append(card);
+  });
+}
+function renderMenuUsers(){
+  menuUsers.replaceChildren();
+  const users=[...state.users];
+  if(currentUser&&!users.includes(currentUser))users.push(currentUser);
+  users.forEach(u=>{
+    const div=element("div","menuUser"), name=element("span","",u);
+    name.style.color=colorFor(u);name.style.fontWeight="bold";
+    div.append(name,element("span","",u===currentUser?"(현재)":""));
+    menuUsers.append(div);
+  });
+}
+document.addEventListener("click",()=>document.querySelectorAll(".line-menu").forEach(m=>m.classList.remove("show")));
+modal.addEventListener("keydown",e=>{
+  if(e.key==="Enter"&&e.target.tagName==="INPUT"&&!e.isComposing){e.preventDefault();submitModal();}
+  if(e.key==="Escape")closeModal();
 });
-
-function save(){ if(isLoaded) docRef.set(state); }
-
-function changeUser(){
-  openModal({
-    title:"사용자 변경",
-    type:"select",
-    options:["한이","바가","라면","진지","조교","제갈태윤","진상","지후","마토","준수T"],
-    onSubmit:n=>{
-      state.currentUser=n;
-      if(!state.users.includes(n)){
-        state.users.push(n);
-        state.colors[n]=palette[(state.users.length-1)%palette.length];
-      }
-      save();
-    }
-  });
-}
-
-function toggleMenu(){
-  sideMenu.classList.toggle("open");
-  overlay.classList.toggle("open");
-}
-function closeMenu(){
-  sideMenu.classList.remove("open");
-  overlay.classList.remove("open");
-}
-
-function openModal(config, def=""){
-  modalConfig=config;
-  modalTitle.innerText=config.title;
-  modalContent.innerHTML="";
-
-  if(config.type==="text"){
-    const i=document.createElement("input");
-    i.value=def; i.id="mInput";
-    modalContent.appendChild(i);
-    setTimeout(() => i.focus(), 100);
-  }
-
-  if(config.type==="select"){
-    const s=document.createElement("select");
-    s.id="mSelect";
-    config.options.forEach(o=>{
-      const op=document.createElement("option");
-      op.value=o; op.innerText=o;
-      if(o === state.currentUser) op.selected = true;
-      s.appendChild(op);
-    });
-    modalContent.appendChild(s);
-  }
-
-  modal.style.display="block";
-}
-
-function submitModal(){
-  let v=document.getElementById("mInput")?.value || document.getElementById("mSelect")?.value;
-  if(!v) { alert("내용을 입력해주세요!"); return; }
-  modal.style.display="none";
-  modalConfig.onSubmit(v);
-}
-
-function closeModal(){ 
-  modal.style.display="none"; 
-  if(modalConfig.onCancel) modalConfig.onCancel();
-}
-
-fab.onclick=()=>{
-  if(!state.currentUser){ alert("좌측 상단 메뉴(☰)에서 사용자를 먼저 설정해주세요!"); return; }
-  openModal({
-    title:"주제 추가",
-    type:"text",
-    onSubmit:async t=>{
-      let theme={ id:Date.now()+"", title:t, owner:state.currentUser, lines:[], likes:[] };
-      let isCancelled = false;
-      for(let c of t){
-        if(isCancelled) break;
-        const txt=await new Promise(res=>{
-          openModal({ title:`'${c}' (N행시)`, type:"text", onSubmit:res, onCancel: () => res(null) });
-        });
-        if(txt === null) { isCancelled = true; break; }
-        theme.lines.push({id:Math.random()+"",letter:c,text:txt});
-      }
-      if(!isCancelled && theme.lines.length > 0) { state.themes.push(theme); save(); render(); }
-    },
-    onCancel: () => {} 
-  });
-};
-
-function toggleLike(tid){
-  const t=state.themes.find(x=>x.id===tid);
-  if(!t.likes) t.likes=[];
-  const i=t.likes.indexOf(state.currentUser);
-  if(i>-1) t.likes.splice(i,1); else t.likes.push(state.currentUser);
-  save();
-}
-
-function toggleOptionMenu(lid, event) {
-  event.stopPropagation();
-  const targetMenu = document.getElementById(`menu-${lid}`);
-  const isCurrentlyOpen = targetMenu.classList.contains('show');
-  document.querySelectorAll('.line-menu').forEach(m => m.classList.remove('show'));
-  if (!isCurrentlyOpen) targetMenu.classList.add('show');
-}
-
-document.addEventListener('click', () => {
-  document.querySelectorAll('.line-menu').forEach(m => m.classList.remove('show'));
-});
-
-function editLine(tid,lid){
-  const t=state.themes.find(x=>x.id===tid);
-  const l=t.lines.find(x=>x.id===lid);
-  openModal({
-    title:"내용 수정",
-    type:"text",
-    onSubmit:txt=>{ l.text=txt; save(); render(); }
-  }, l.text);
-}
-
-function deleteLine(tid,lid){
-  const t=state.themes.find(x=>x.id===tid);
-  if(!confirm("이 줄을 정말 삭제하시겠습니까?")) return;
-  t.lines = t.lines.filter(x=>x.id!==lid);
-  if(t.lines.length===0){ state.themes = state.themes.filter(x=>x.id!==tid); }
-  save(); render();
-}
-
-function filterByUser(u){
-  selectedUser = selectedUser===u ? null : u;
-  render();
-}
-
-function render(){
-  story.innerHTML="";
-  const list = selectedUser ? state.themes.filter(t=>t.owner===selectedUser) : state.themes;
-
-  list.forEach(t=>{
-    if(!t.lines) t.lines=[];
-    if(!t.likes) t.likes=[];
-    const c=document.createElement("div");
-    c.className="card";
-    c.innerHTML=`
-      <div style="display:flex;justify-content:space-between; margin-bottom:10px;">
-        <b style="font-size:18px;">${t.title}</b>
-        <span onclick="filterByUser('${t.owner}')"
-          style="color:${state.colors[t.owner]};cursor:pointer;font-size:13px; font-weight:bold;">
-          ${t.owner}
-        </span>
-      </div>
-    `;
-
-    t.lines.forEach(l=>{
-      const d=document.createElement("div");
-      d.className="line";
-      let actionBtns = "";
-      if(state.currentUser === t.owner) {
-        actionBtns = `
-          <div>
-            <button class="more-btn" onclick="toggleOptionMenu('${l.id}', event)">⋮</button>
-            <div class="line-menu" id="menu-${l.id}">
-              <button onclick="editLine('${t.id}','${l.id}')">수정</button>
-              <button class="btn-del" onclick="deleteLine('${t.id}','${l.id}')">삭제</button>
-            </div>
-          </div>
-        `;
-      }
-      d.innerHTML=`<span><b>${l.letter}</b>: ${l.text}</span> ${actionBtns}`;
-      c.appendChild(d);
-    });
-
-    const likeDiv = document.createElement("div");
-    likeDiv.className = "like";
-    likeDiv.onclick = () => toggleLike(t.id);
-    likeDiv.innerHTML = `${t.likes.includes(state.currentUser) ? "❤️" : "🤍"} ${t.likes.length}`;
-    c.appendChild(likeDiv);
-    story.appendChild(c);
-  });
-}
-
 let timer;
 window.addEventListener("scroll",()=>{
-  const max=document.body.scrollHeight - window.innerHeight;
-  if(window.scrollY < max/2){
-    scrollBtn.innerText="⬇";
-    scrollBtn.onclick=()=>window.scrollTo({top:document.body.scrollHeight,behavior:"smooth"});
-  }else{
-    scrollBtn.innerText="⬆";
-    scrollBtn.onclick=()=>window.scrollTo({top:0,behavior:"smooth"});
-  }
-  scrollBtn.classList.add("show");
-  clearTimeout(timer);
-  timer=setTimeout(()=>scrollBtn.classList.remove("show"),1500);
+  const max=document.body.scrollHeight-window.innerHeight;
+  if(window.scrollY<max/2){scrollBtn.textContent="⬇";scrollBtn.onclick=()=>window.scrollTo({top:document.body.scrollHeight,behavior:"smooth"});}
+  else{scrollBtn.textContent="⬆";scrollBtn.onclick=()=>window.scrollTo({top:0,behavior:"smooth"});}
+  scrollBtn.classList.add("show");clearTimeout(timer);timer=setTimeout(()=>scrollBtn.classList.remove("show"),1500);
 });
-
-function toggleDark(){ document.body.classList.toggle("dark"); }
-
-function renderMenuUsers(){
-  menuUsers.innerHTML="";
-  state.users.forEach(u=>{
-    const div=document.createElement("div");
-    div.className="menuUser";
-    div.innerHTML=`<span style="color:${state.colors[u]}; font-weight:bold;">${u}</span> ${u === state.currentUser ? '<span>(현재)</span>' : ''}`;
-    menuUsers.appendChild(div);
-  });
-}
-
-init();
+render();renderMenuUsers();
+if(!currentUser)changeUser(true);
 
 </script>
 </body>
